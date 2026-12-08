@@ -2,8 +2,8 @@
 $ErrorActionPreference = 'Stop'
 
 $Root = $PSScriptRoot
-$Main = 'main'
-$Output = 'cse752'
+$Main = 'final'
+$Output = 'cse752_final'
 $BuildDir = Join-Path $Root 'build'
 
 Set-Location $Root
