@@ -1,0 +1,201 @@
+\section{AE and VAE}
+
+% ------------------------------------------------------------
+\subsection*{What Is an Autoencoder? A High-Level Overview}
+
+An autoencoder is a neural network trained to copy its input to its output, using the input itself as the target, so it needs no labels (unsupervised or self-supervised learning). It has two parts. The \textbf{encoder} compresses the input $x$ into a low-dimensional latent code $z = f(x)$, and the \textbf{decoder} rebuilds an approximation $\hat{x} = g(z)$ from that code. Training minimizes a reconstruction loss such as MSE, $\lVert x - \hat{x} \rVert^2$.
+
+Because the code is a bottleneck (or is held back some other way, such as sparsity, noise, or a contractive penalty), the network cannot simply memorize an identity mapping and has to learn the data's most important structure. Common uses include dimensionality reduction (a linear AE with MSE loss learns the same subspace as PCA), denoising, anomaly detection (inputs with high reconstruction error are anomalies), pretraining features, and generative modeling through variants like the Variational Autoencoder (VAE).
+
+% ------------------------------------------------------------
+\subsection*{Starting Point: An Image as an Unlabeled Vector}
+
+A grayscale picture is a grid of brightness values. Flattening the grid row by row turns it into one vector: a $4 \times 4$ picture becomes $x = (x_1, \dots, x_{16})$, and a $28 \times 28$ MNIST digit becomes $x \in \mathbb{R}^{784}$. No class label is attached. Everything that follows is learned from $x$ alone.
+
+% ------------------------------------------------------------
+\subsection*{The Encoder}
+
+The encoder is a function
+\[
+z = f_\theta(x), \qquad x \in \mathbb{R}^d,\; z \in \mathbb{R}^k,
+\]
+that takes the input $x$ ($d = 784$ for MNIST) and turns it into a much shorter code $z$ (typically $k = 32$), called the \textbf{representation}. $\theta$ is the encoder's weights. In the course network it is a narrowing stack, $784 \to 128 \to 32$, with ReLU on the hidden layer. The output of the last layer is $z$.
+
+A good code is useful in three ways:
+\begin{itemize}
+  \item \textbf{Shorter:} store $z$ instead of all 784 pixels, when $z$ is enough to rebuild the digit.
+  \item \textbf{Nearby:} similar digits land near each other in code space, so comparison becomes easy.
+  \item \textbf{Later use:} a classifier can be trained on $z$ afterwards, even though the encoder itself never sees a label.
+\end{itemize}
+
+The catch is that an encoder alone has \textbf{no training signal}, since nothing says what $z$ should be. It only becomes trainable once a decoder is attached and the reconstruction error $\hat{x} - x$ is backpropagated into $\theta$. The code must also be constrained (a bottleneck $k < d$, noise, or a sparsity penalty), because otherwise the encoder can simply copy $x$ into $z$ and learn nothing useful.
+
+% ------------------------------------------------------------
+\subsection*{The Decoder and the Full Autoencoder}
+
+The missing piece is a \textbf{decoder}, a second function that tries to ``paint back'' the original picture from the code:
+\[
+\hat{x} = g_\phi(z),
+\]
+where $\phi$ holds the decoder weights and $\hat{x}$ has the same length as $x$.
+
+Joining the two gives the \textbf{autoencoder}:
+\[
+z = f_\theta(x), \qquad \hat{x} = g_\phi(z), \qquad \text{minimize } \ell(x, \hat{x}).
+\]
+There is still no label: the original picture is the target. The encoder learns a useful code because a bad code produces a bad reconstruction.
+
+\subsubsection*{Are the Encoder and Decoder Separate Networks?}
+
+Yes. The encoder $f_\theta$ and the decoder $g_\phi$ are two separate networks with their own weights ($\theta$ and $\phi$), but they are trained together as one model on a single reconstruction loss.
+
+% ------------------------------------------------------------
+\subsection*{The Reconstruction Loss}
+
+Training minimizes the average per-image error over the training set:
+\[
+L(\theta, \phi) = \frac{1}{n} \sum_{i=1}^{n} \ell\big(x^{(i)}, g_\phi(f_\theta(x^{(i)}))\big).
+\]
+\begin{itemize}
+  \item \textbf{Real-valued coordinates:} $\ell(x, \hat{x}) = \lVert x - \hat{x} \rVert_2^2$, or half of that so the gradient with respect to $\hat{x}$ is $\hat{x} - x$.
+  \item \textbf{Pixels in $(0,1)$, read as Bernoulli probabilities:} binary cross-entropy,
+  \[
+  \ell = -\sum_j \big( x_j \log \hat{x}_j + (1 - x_j) \log(1 - \hat{x}_j) \big).
+  \]
+\end{itemize}
+The gradient of $\ell$ enters at $\hat{x}$, passes through the decoder, and reaches the encoder, so both $\theta$ and $\phi$ are updated.
+
+\subsubsection*{Is the Loss Computed Pixel by Pixel?}
+
+Yes. Take an encoder that reads a $3 \times 3$ image and a decoder that produces a $3 \times 3$ image. Both images are flattened into 9-element vectors, the error is computed for each pixel position separately, and those errors are summed (or averaged) into one number:
+\begin{itemize}
+  \item \textbf{MSE:} $\ell = \sum_{j=1}^{9} (x_j - \hat{x}_j)^2$, so pixel 1 is compared with pixel 1, pixel 2 with pixel 2, and so on.
+  \item \textbf{BCE:} $\ell = -\sum_{j=1}^{9} \big[ x_j \log \hat{x}_j + (1 - x_j) \log(1 - \hat{x}_j) \big]$, which also compares each pixel with the same pixel in the reconstruction, then sums.
+\end{itemize}
+Because the loss is a sum over pixels, each output pixel gets its own gradient ($\hat{x}_j - x_j$ for MSE with the $\tfrac{1}{2}$ factor), and that gradient flows back through the decoder and encoder. Over the whole dataset, this per-image loss is then averaged across all $n$ images.
+
+\subsubsection*{Worked Example: An Autoencoder on One Number}
+
+Take a one-dimensional picture $x = 4$, an encoder $z = 0.5x$, and a decoder $\hat{x} = 1.5z$:
+\[
+z = 0.5 \cdot 4 = 2, \qquad \hat{x} = 1.5 \cdot 2 = 3, \qquad \ell = \tfrac{1}{2}(3 - 4)^2 = \tfrac{1}{2}.
+\]
+The backward pass gives $\partial \ell / \partial w_e = -6$ and $\partial \ell / \partial w_d = -2$. No label was used; the target was $x$ itself.
+
+% ------------------------------------------------------------
+\subsection*{Is an Autoencoder Only for Image Data?}
+
+No. An autoencoder works on any data that can be written as a vector or tensor. That includes images, audio and speech, text (using sequence or transformer autoencoders), time series such as sensor data, and tabular data. Tabular data is common for anomaly detection, like spotting fraud or machine faults by their high reconstruction error. The course uses MNIST images because pixels are easy to visualize. The only things that change between data types are the encoder/decoder architecture (dense, CNN, RNN, transformer) and the loss chosen to match the data.
+
+% ------------------------------------------------------------
+\subsection*{Constraining the Code}
+
+\subsubsection*{A Wide Code Can Cheat: The Bottleneck}
+
+If the code $z$ is at least as long as $x$, the encoder can just copy $x$ into $z$ and the decoder can copy it back. The loss is zero but nothing useful is learned. A narrow middle layer, the \textbf{bottleneck}, prevents that.
+
+\subsubsection*{Undercomplete Codes and the Link with PCA}
+
+With $x \in \mathbb{R}^d$ and $z \in \mathbb{R}^k$, \textbf{undercomplete} means $k < d$: the code is shorter than the input, so a copy no longer fits. A \emph{linear} encoder and decoder trained with squared error learn the same subspace as \textbf{PCA}, where the loss is the squared distance from each point to that line. A \emph{nonlinear} encoder can bend that line into a curve.
+
+\subsubsection*{Denoising Autoencoders}
+
+Keep the same encoder and decoder but feed in a corrupted input, while the loss still compares $\hat{x}$ with the \textbf{clean} $x$:
+\[
+\tilde{x} = x + \varepsilon, \qquad z = f_\theta(\tilde{x}), \qquad \hat{x} = g_\phi(z), \qquad \ell = \lVert x - \hat{x} \rVert_2^2.
+\]
+For example, with $x = 1$ and $\varepsilon = 0.3$, the input is $\tilde{x} = 1.3$ but the target stays $1$, so the code is only useful if it drops the noise.
+
+\subsubsection*{Sparse Autoencoders}
+
+Another option is to keep the code wide (large $k$) and add an L1 penalty on the code:
+\[
+L = \lVert x - \hat{x} \rVert_2^2 + \lambda \lVert z \rVert_1, \qquad \lVert z \rVert_1 = \sum_j |z_j|.
+\]
+For $z = (0.2, 0, 1.5)$ and $\lambda = 0.1$: $\lVert z \rVert_1 = 0.2 + 0 + 1.5 = 1.7$, so the penalty is $\lambda \lVert z \rVert_1 = 0.17$. Inactive units stay at zero, and active ones survive only if they improve the reconstruction enough to pay for themselves.
+
+\textbf{What the penalty is charged on.}
+A ``unit'' is one neuron (coordinate) of the code $z$, and its ``activation'' is the value it outputs. The penalty is charged on those output values, not on the network's weights. That is different from weight decay, which shrinks $\theta$.
+
+\emph{Example:} the encoder's last layer has 3 neurons, and for one image they output $z = (0.2, 0, 1.5)$. The penalty looks only at these three numbers. The more activation the code uses in total, the higher the cost, at a fixed rate of $\lambda$ per unit of activation.
+
+\textbf{Each unit pays $\lambda$ times its size.}
+Neuron $j$ adds $\lambda |z_j|$ to the loss, so its bill is proportional to how strongly it fires. Because of the absolute value, the sign does not matter. With $\lambda = 0.1$:
+\begin{itemize}
+  \item $z_3 = 1.5$ pays $0.1 \times 1.5 = 0.15$;
+  \item if $z_3$ were $3.0$, it would pay $0.30$ (twice as active, twice the cost);
+  \item if $z_3$ were $-1.5$, it would still pay $0.15$;
+  \item $z_2 = 0$ pays $0$, so silence is free.
+\end{itemize}
+The total penalty is the sum of these bills: $0.02 + 0 + 0.15 = 0.17$.
+
+\textbf{Why the penalty produces sparse codes.}
+Suppose the encoder could produce either of these two codes for the same image:
+
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Code & $z$ & Reconstruction error & Penalty ($\lambda = 0.1$) & Total loss \\
+\midrule
+A (dense)  & $(0.3, 0.4, 1.5)$ & 0.20 & $0.1 \times 2.2 = 0.22$ & \textbf{0.42} \\
+B (sparse) & $(0, 0, 1.5)$     & 0.22 & $0.1 \times 1.5 = 0.15$ & \textbf{0.37} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Training minimizes the \emph{total} loss, reconstruction plus penalty, so every active unit has to be ``worth it'':
+\begin{itemize}
+  \item Benefit of units 1 and 2: they lower the reconstruction error from 0.22 (Code B) to 0.20 (Code A), a gain of \textbf{0.02}.
+  \item Cost of units 1 and 2: $0.1 \times (0.3 + 0.4) = \mathbf{0.07}$.
+  \item Net: keeping them adds $0.07 - 0.02 = \mathbf{0.05}$ to the loss, exactly the gap between A (0.42) and B (0.37).
+\end{itemize}
+So the optimizer prefers B and drives units 1 and 2 to zero.
+
+\emph{Counter-example:} suppose dropping units 1 and 2 made the reconstruction error jump to 0.30. Then B's total would be $0.30 + 0.15 = 0.45$, which is worse than A's 0.42. Here the units improve the reconstruction by 0.10 but cost only 0.07, so they stay. A unit survives exactly when its reconstruction gain is larger than its penalty.
+
+\textbf{Why units are pulled toward zero, and the advantage.}
+The gradient of $\lambda |z_j|$ is $\lambda \cdot \operatorname{sign}(z_j)$, and gradient descent moves in the opposite direction:
+\begin{itemize}
+  \item $z = 1.5 \Rightarrow$ gradient $+0.1 \Rightarrow$ the update makes $z$ smaller;
+  \item $z = -1.5 \Rightarrow$ gradient $-0.1 \Rightarrow$ the update makes $z$ larger (less negative).
+\end{itemize}
+Either way, $z$ moves toward 0, the only point where the penalty is zero. For a silent unit ($z_j = 0$) the subgradient is taken as 0, so it stays silent.
+
+Advantages:
+\begin{itemize}
+  \item \textbf{It blocks the copy cheat.} With a wide code (say $k = 1000$ for a 784-pixel image), an unpenalized autoencoder can just copy $x$ into $z$. The penalty makes that copy expensive, so the code has to be selective even without a bottleneck.
+  \item \textbf{Each image is described by a few active features.} As a hypothetical example, a ``7'' might activate only a ``top horizontal bar'' unit and a ``diagonal stroke'' unit, with the other 998 units at 0. Codes like this are easier to interpret, and units tend to specialize.
+  \item \textbf{It gives cleaner features for later tasks.} A classifier trained on $z$ sees a short list of active features rather than a dense mix.
+\end{itemize}
+
+\textbf{When an active unit resists the pull.}
+Two forces act on $z_3$ during training:
+\begin{itemize}
+  \item \textbf{Penalty gradient} $= +0.1$ (always pushes $z_3$ down while it is positive);
+  \item \textbf{Reconstruction gradient} $= \partial(\text{recon error}) / \partial z_3$, which says how the error changes if $z_3$ is nudged. A negative value means ``increasing $z_3$ lowers the error,'' which pushes $z_3$ up.
+\end{itemize}
+The update is $z_3 \leftarrow z_3 - \eta \cdot (\text{recon grad} + 0.1)$. Take $\eta = 0.1$ and start at $z_3 = 1.5$:
+
+\begin{center}
+\begin{tabular}{lccl}
+\toprule
+Recon gradient & Total gradient & New $z_3$ & Result \\
+\midrule
+$-0.30$ ($z_3$ matters a lot)           & $-0.20$ & $1.5 + 0.02 = 1.52$   & grows \\
+$-0.10$ (matters exactly enough)        & $0$     & $1.50$                & stays (balance point) \\
+$-0.04$ (barely matters)                & $+0.06$ & $1.5 - 0.006 = 1.494$ & shrinks \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+So $z_3$ holds its value only if the reconstruction pushes back with a force of at least $\lambda = 0.1$. If it does not, the constant L1 pull wins and $z_3$ keeps shrinking, possibly all the way to 0.
+
+\emph{Technical detail:} $z$ is not updated directly. These gradients flow into the encoder weights $\theta$, and $z_3$ changes because the encoder changes. The direction of the push is the same.
+
+\textbf{Why L1 and not L2.}
+L2 ($\sum_j z_j^2$) gives a pull of $2\lambda z_j$, which gets weaker as $z_j$ gets smaller, so units shrink toward zero but almost never reach it. L1's pull is the same size no matter how small the unit is, so it drives unimportant units all the way to exactly 0.
+
+% ------------------------------------------------------------
+\subsection*{What an Autoencoder Still Cannot Do}
+
+After training, each image gets a single code $f(x)$, and those codes cluster wherever the data puts them. If a random $z$ is drawn from a standard Gaussian, it often lands in a ``hole'' where the decoder was never trained, so decoding it does not give a real new digit. An autoencoder has \textbf{no prior $p(z)$}, so it can reconstruct but not generate. This is the motivation for the VAE.
