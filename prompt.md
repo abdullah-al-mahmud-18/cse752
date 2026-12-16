@@ -1,7 +1,7 @@
 # Conversation
 
 First ask this - Explain 'x' in one sentence, plain English, no academic jargon. 
-Then keep asking focused, to the point questions. 
+Then keep asking focused, to the point questions. short and precise means I expect your response to be within 3-5 sentences. you can go beyond 5 sentences if you think keeping within 5 sentences will result in missing valuable informations.
 
 # Explain Pages
 
