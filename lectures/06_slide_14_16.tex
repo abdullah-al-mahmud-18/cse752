@@ -1,0 +1,50 @@
+\subsection*{From AE to VAE: What Changes and What Stays}
+
+\textbf{The decoder's job stays the same.} It takes a code $z$ and rebuilds the picture from it.
+
+\textbf{The encoder's output changes.} In an AE, it gives one fixed code per picture. In a VAE, it gives a center ($\mu$) and a spread ($\sigma$), and $z$ is picked randomly from that cloud.
+
+\textbf{The encoder is not the only difference.} The VAE also adds:
+\begin{itemize}
+    \item the random picking step, $z = \mu + \sigma \odot \varepsilon$ with $\varepsilon \sim \mathcal{N}(0, I)$
+    \item an extra penalty in the loss (KL), which keeps the clouds close to a standard Gaussian, $\mathcal{N}(0, I)$
+\end{itemize}
+
+\textbf{``Same decoder'' does not mean the same trained weights.} The VAE's decoder learns from slightly different $z$ values for the same picture, so it learns to handle whole regions of codes instead of single points. That is why a VAE's decoder can take a random $z$ from $\mathcal{N}(0, I)$ and give a sensible new picture, which a plain AE cannot reliably do.
+
+\subsection*{Why $z$ Is Kept Near the Standard Normal Distribution}
+
+To create a new picture, we need to know where to pick $z$ from. If all the clouds are kept near $\mathcal{N}(0, I)$ during training, the decoder gets practice on that area. A random $z$ drawn from $\mathcal{N}(0, I)$ then lands somewhere the decoder knows how to decode.
+
+\textbf{Without this pull:} the encoder could place the clouds far apart, leaving empty gaps, and shrink the spread ($\sigma$) to almost zero. That is basically a plain AE again, and a random $z$ would often land in a gap and give garbage.
+
+\textbf{Why the standard normal specifically:} mostly convenience. It is easy to sample from, and it gives a simple formula for the KL penalty. Other choices can work too.
+
+\textbf{If the pull is too strong:} every cloud becomes exactly $\mathcal{N}(0, I)$, and $z$ says nothing about the picture. This is called posterior collapse. So training balances rebuilding the picture well against staying close to $\mathcal{N}(0, I)$.
+
+\subsection*{Why $p(x) = \int p(z)\, p(x \mid z)\, dz$}
+
+This formula adds up every possible way the picture $x$ could have been made. In this model, a picture is made in two steps:
+\begin{enumerate}
+    \item pick a code $z$, with chance $p(z)$
+    \item draw the picture from that code, with chance $p(x \mid z)$
+\end{enumerate}
+
+Multiplying them gives the chance of that one route:
+\[
+p(x, z) = p(z)\, p(x \mid z)
+\]
+
+The same $x$ could have come from many different codes, so we add up the chances of all the routes.
+
+\textbf{Example:} say there are only two codes, each picked with chance $0.5$, and they produce $x$ with chances $0.8$ and $0.2$. Then
+\[
+p(x) = 0.5 \times 0.8 + 0.5 \times 0.2 = 0.5
+\]
+
+\textbf{From sum to integral:} in a VAE, $z$ can be any real-valued vector, so there are infinitely many codes, and the sum becomes an integral:
+\[
+p(x) = \int p(z)\, p(x \mid z)\, dz
+\]
+
+Strictly, these are then densities rather than plain chances, but the idea is the same.
