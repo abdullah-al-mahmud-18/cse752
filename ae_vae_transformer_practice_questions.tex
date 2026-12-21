@@ -1,0 +1,717 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage[margin=0.5in]{geometry}
+\usepackage{amsmath,amssymb,booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage[expansion=false]{microtype}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref} % load last so unnumbered sections get anchors
+
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setcounter{secnumdepth}{0}
+
+\title{CSE752: Deep Neural Networks AE, VAE, Transformers Practice Questions and Solutions}
+\author{}
+\date{}
+\setcounter{tocdepth}{1}
+\emergencystretch=3em
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+% ============================================================
+% ---------- helpers (defined here so the template preamble stays untouched)
+\newcounter{qn}
+\newcommand{\Q}[1]{\par\medskip\refstepcounter{qn}{\color{blue!55!black}\rule{\linewidth}{0.4pt}}\par
+  \textbf{\color{blue!55!black}Q\theqn.}\ \textit{\small Tests: #1}\par}
+\newcommand{\A}{\par\textbf{\color{green!40!black}Answer.}\ }
+\newcommand{\E}{\par\textbf{\color{orange!70!black}Explanation.}\ }
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\KL}{\mathrm{KL}}
+\newcommand{\xh}{\hat{x}}
+
+\section{How to use this sheet}
+
+The questions follow the styles used in the slides and lecture notes: one-sentence definitions, small hand calculations (bottleneck, denoising, sparse penalty, KL, reparameterization, attention rows), tracing a forward and backward pass, reading a training log, and naming which idea or paper a rule comes from. Every question uses new numbers, so the slide answers cannot be copied. Each one says what it tests, then gives the answer and a short plain-English explanation.
+
+Useful constants: $\tfrac12\log(2\pi)\approx 0.919$, $\tfrac12\log(4\pi)\approx 1.266$, $\log 2\approx 0.693$, $\sqrt2\approx1.414$, $e^{0.707}\approx2.028$, $e^{1.414}\approx4.113$, $e\approx2.718$, $e^2\approx7.389$, $e^3\approx20.09$. All logs are natural logs.
+
+% ============================================================
+\section{Part 1: Autoencoders}
+
+\Q{the basic definitions: picture as a vector, encoder, decoder, autoencoder}
+(a) A colour image is $32\times32$ pixels with 3 colour channels. How long is the vector $x$ after flattening?\\
+(b) In one sentence each: what is an encoder, and what extra piece turns it into an autoencoder?\\
+(c) Name the three uses of a good code $z$ given in the lecture.
+\A
+(a) $32\cdot32\cdot3 = 3072$, so $x\in\mathbb{R}^{3072}$.\\
+(b) An encoder is a function $z=f_\theta(x)$ that turns $x$ into a shorter code. An autoencoder adds a decoder $\xh=g_\phi(z)$ and trains both so that $\xh$ matches $x$.\\
+(c) Storage (keep $z$ instead of all pixels), neighbourhood (similar pictures get nearby codes), and a later classifier (train a simple classifier on $z$).
+\E
+Flattening only lists the numbers in a row. An encoder alone cannot be trained because nothing checks its output. The decoder gives that check: a bad code gives a bad rebuilt picture, and that error is the training signal.
+
+\Q{why an autoencoder counts as unsupervised, and what it keeps}
+A classifier is trained on pairs $(x,y)$. An autoencoder is trained on $x$ only. (a) What does each loss compare? (b) Which part of $x$ does each model need to keep? (c) Why can a 784-number digit be squeezed into 32 numbers at all?
+\A
+(a) Classifier: prediction $\hat y$ against the label $y$. Autoencoder: rebuilt $\xh$ against the input $x$ itself.\\
+(b) The classifier keeps only what helps predict $y$. The autoencoder keeps whatever is needed to rebuild $x$.\\
+(c) Real digit images do not fill all of $\mathbb{R}^{784}$. They sit near a much thinner surface (the manifold idea), so a few numbers along that surface are enough.
+\E
+The ``target'' of an autoencoder is its own input, so no human label is used. The code is whatever the encoder must remember to make the rebuild good.
+
+\Q{linear bottleneck by hand, and how the loss chooses the kept direction (PCA link)}
+Encoder $z=Wx$ with $W=\begin{pmatrix}0&0\\0&1\end{pmatrix}$, decoder is the identity, $x=(5,-2)$.\\
+(a) Compute $z$ and $\|x-z\|_2^2$. Which coordinate was thrown away?\\
+(b) The training set is $\{(5,-2),\ (1,3)\}$. You may keep either the $x_1$-axis or the $x_2$-axis. Compute the total squared loss for each choice. Which axis does squared error prefer?
+\A
+(a) $z=(0,-2)$. $\|x-z\|^2 = (5-0)^2 + 0 = 25$. The first coordinate was thrown away.\\
+(b) Keep $x_1$: you lose the $x_2$ values, loss $=(-2)^2+3^2=13$. Keep $x_2$: you lose the $x_1$ values, loss $=5^2+1^2=26$. Squared error prefers keeping the $x_1$-axis.
+\E
+The loss equals the squared length of what you threw away. Throwing away the direction with less spread costs less. This is exactly what PCA does: a linear autoencoder trained with squared error keeps the same directions PCA keeps. No label chose the axis; the loss did.
+
+\Q{when an autoencoder can cheat by copying, and what blocks it}
+For each setup, say whether zero loss can be reached by simply copying the input, and why.\\
+(a) $d=784$, $k=32$, plain reconstruction loss.\quad
+(b) $d=784$, $k=1024$, plain reconstruction loss.\\
+(c) $d=784$, $k=1024$, loss $\|x-\xh\|^2+\lambda\|z\|_1$.\quad
+(d) $d=784$, $k=1024$, denoising: the encoder sees $\tilde x=x+\varepsilon$ and the target is $x$.
+\A
+(a) No. 784 numbers cannot fit into 32 slots.\\
+(b) Yes. The encoder copies $x$ into $z$, the decoder copies it back, loss is 0 and nothing useful is learned.\\
+(c) Not for free. Copying makes the reconstruction 0 but the penalty $\lambda\|z\|_1$ is still paid, so a pure copy is no longer the cheapest answer.\\
+(d) No. Copying the input copies the noise too, so the loss is $\|\varepsilon\|^2>0$.
+\E
+There are three standard ways to stop the copy: make the code narrow (bottleneck), charge for active code units (sparse), or corrupt the input (denoising).
+
+\Q{undercomplete linear autoencoder: projection loss and whether zero loss is possible}
+$d=3$, $k=2$. The encoder is $z=W^\top x$ and the decoder is $\xh=Wz$, where the columns of $W$ are $e_1=(1,0,0)$ and $e_2=(0,1,0)$. Take $x=(1,2,2)$.\\
+(a) Compute $z$, $\xh$, and the loss using $\|x\|^2-\|W^\top x\|^2$.\\
+(b) Can the loss be zero for every $x\in\mathbb{R}^3$?\\
+(c) What changes if the encoder becomes nonlinear?
+\A
+(a) $z=(1,2)$, $\xh=(1,2,0)$. $\|x\|^2=1+4+4=9$, $\|W^\top x\|^2=1+4=5$, loss $=9-5=4$ (the same as $2^2$, the dropped third coordinate squared).\\
+(b) No. Only points that already lie in the $x_1$--$x_2$ plane get zero loss. Because $k<d$, a whole direction is always lost.\\
+(c) A nonlinear encoder can bend the flat plane into a curved surface, so it can follow data that lies on a curve.
+\E
+The rebuilt point is the shadow of $x$ on the kept plane. The loss is the squared distance from $x$ to that plane.
+
+\Q{scalar forward pass, backward pass (chain rule), one gradient step, and step size}
+One number, $x=2$. Encoder $z=w_e x$ with $w_e=1$. Decoder $\xh=w_d z$ with $w_d=0.5$. Loss $\ell=\tfrac12(\xh-x)^2$.\\
+(a) Forward: compute $z$, $\xh$, $\ell$.\\
+(b) Backward: compute $\partial\ell/\partial\xh$, $\partial\ell/\partial w_d$, $\partial\ell/\partial z$, $\partial\ell/\partial w_e$.\\
+(c) Take one step with $\eta=0.1$. Give the new weights and the new loss.\\
+(d) Repeat (c) with $\eta=1$. What goes wrong?
+\A
+(a) $z=2$, $\xh=1$, $\ell=\tfrac12(1-2)^2=0.5$.\\
+(b) $\partial\ell/\partial\xh=\xh-x=-1$. $\partial\ell/\partial w_d=(-1)\cdot z=-2$. $\partial\ell/\partial z=(-1)\cdot w_d=-0.5$. $\partial\ell/\partial w_e=(-0.5)\cdot x=-1$.\\
+(c) $w_e=1-0.1(-1)=1.1$, $w_d=0.5-0.1(-2)=0.7$. Then $z=2.2$, $\xh=1.54$, $\ell=\tfrac12(0.46)^2\approx0.106$, down from 0.5.\\
+(d) $w_e=2$, $w_d=2.5$. Then $z=4$, $\xh=10$, $\ell=\tfrac12(8)^2=32$. The loss blew up.
+\E
+The output was too small, so both gradients are negative and both weights grow. The direction is right in both (c) and (d). With $\eta=1$ the step is too long and jumps far past the target. No label was used anywhere: the target was $x$.
+
+\Q{matching the loss to the output type (MSE vs binary cross-entropy)}
+The decoder ends in a sigmoid, so each $\xh_j\in(0,1)$. Two pixels are both predicted as $\xh=0.9$: a dark pixel ($x=0$) and a bright pixel ($x=1$).\\
+(a) Compute the BCE loss $-[x\log\xh+(1-x)\log(1-\xh)]$ for each pixel.\\
+(b) Compute $\tfrac12(x-\xh)^2$ for each pixel.\\
+(c) Why do we often use $\tfrac12$ in front of squared error?\\
+(d) Which loss matches the view ``each pixel is an on/off event with probability $\xh$''?
+\A
+(a) Dark: $-\log(0.1)\approx2.303$. Bright: $-\log(0.9)\approx0.105$.\\
+(b) Dark: $\tfrac12(0.81)=0.405$. Bright: $\tfrac12(0.01)=0.005$.\\
+(c) It does not change the best answer, and it makes the slope with respect to $\xh$ simply $\xh-x$.\\
+(d) Binary cross-entropy.
+\E
+A dark pixel only uses the second BCE term, a bright pixel only the first. Both losses agree on which pixel is worse, but the log in BCE punishes a confident wrong guess (0.9 on a black pixel) much more strongly. The sigmoid keeps outputs in $(0,1)$ so they can be read as pixel values or probabilities.
+
+\Q{denoising autoencoder: which number is the target}
+$x=0.6$, noise $\varepsilon=-0.2$, decoder output $\xh=0.45$.\\
+(a) What is $\tilde x$, and what does the encoder see?\\
+(b) What is the target? Compute $\tfrac12(\xh-\text{target})^2$.\\
+(c) A student scores against $\tilde x$ instead. What loss do they get, and why is it a mistake?\\
+(d) With clipping, $\tilde x=\mathrm{clip}(x+\varepsilon,0,1)$. Find $\tilde x$ for $x=0.9$, $\varepsilon=0.4$.
+\A
+(a) $\tilde x=0.4$. The encoder sees the noisy 0.4.\\
+(b) The clean $x=0.6$. Loss $=\tfrac12(0.45-0.6)^2=\tfrac12(0.15)^2=0.01125$.\\
+(c) $\tfrac12(0.45-0.4)^2=0.00125$. It is smaller, so the wrong loss rewards a decoder that moves toward the noise.\\
+(d) $0.9+0.4=1.3$, clipped to $1.0$.
+\E
+Noise goes only into the input. The answer key is always the clean picture, so the code is only useful if it learns to drop the noise.
+
+\Q{sparse penalty and its subgradient}
+$z=(-0.5,\ 0,\ 2,\ 0.3)$, $\lambda=0.2$.\\
+(a) Compute $\|z\|_1$ and the penalty $\lambda\|z\|_1$.\\
+(b) Write a valid subgradient of the penalty with respect to $z$.\\
+(c) Which unit pays the most, and what happens to it during training?\\
+(d) How is this different from weight decay?
+\A
+(a) $\|z\|_1=0.5+0+2+0.3=2.8$. Penalty $=0.56$.\\
+(b) $\lambda\,\mathrm{sign}(z)=(-0.2,\ 0,\ 0.2,\ 0.2)$. For the zero entry any value in $[-0.2,0.2]$ is allowed; choosing 0 keeps that unit silent.\\
+(c) The third unit pays $0.2\times2=0.4$. It is pushed toward 0 unless it really helps the reconstruction.\\
+(d) Weight decay shrinks the weights $\theta$. The L1 penalty shrinks the activations $z$.
+\E
+Every active unit feels a constant pull of size $\lambda$ toward zero. A unit survives only if it lowers the reconstruction error by more than that pull, so the code becomes a short list of active features.
+
+\Q{why an autoencoder cannot generate, and the interpolation check}
+(a) You draw $z\sim\N(0,I)$ and feed it to a trained (plain) autoencoder's decoder. Why is the output not a sample from a model of the data?\\
+(b) Two test images encode to $z_a=(2,0)$ and $z_b=(0,4)$. Compute $z(\alpha)=(1-\alpha)z_a+\alpha z_b$ for $\alpha=0.25$ and $0.5$.\\
+(c) The middle decoded images look like blurry ghosts. What does that tell you?
+\A
+(a) A plain autoencoder never defined a prior $p(z)$, and nothing forced its codes to fill $\N(0,I)$. The random point can land in a gap between codes where the decoder was never trained.\\
+(b) $z(0.25)=(1.5,\,1)$, $z(0.5)=(1,\,2)$.\\
+(c) The straight path between the two codes crosses a hole in code space. That is the reason to add a prior (the VAE) instead of sampling the autoencoder as if it had one.
+\E
+An autoencoder rebuilds; it does not generate. A smooth set of in-between images is evidence the decoder behaves well between training codes.
+
+% ============================================================
+\section{Part 2: From autoencoder to VAE: latent variables and the ELBO}
+
+\Q{the three changes that turn an autoencoder into a VAE, and what each fixes}
+Name the three changes and, for each, the problem it solves.
+\A
+1. The encoder outputs a cloud, a mean $\mu(x)$ and a spread $\sigma(x)$, not a single $z$.\\
+2. A prior $z\sim\N(0,I)$ is agreed in advance, and a KL penalty pulls each cloud toward it. This fills the holes, so a random draw lands where the decoder was trained.\\
+3. The code is drawn as $z=\mu+\sigma\odot\varepsilon$ with $\varepsilon\sim\N(0,I)$. This lets the reconstruction gradient reach $\mu$ and $\sigma$.
+\E
+The decoder stays the same idea. ``Variational'' means we optimise a lower bound (the ELBO), because the exact $\log p(x)$ is an integral we cannot compute.
+
+\Q{latent-variable model: joint, marginal, posterior, and why the encoder is needed}
+(a) Write $p(x,z)$ and $p(x)$ in terms of the prior and the decoder.\\
+(b) Write the true posterior $p(z\mid x)$ with Bayes' rule.\\
+(c) Why can't we train on $\log p(x)$ directly when the decoder is a neural network?\\
+(d) What does the encoder $q_\phi(z\mid x)$ stand in for?
+\A
+(a) $p(x,z)=p(z)\,p(x\mid z)$ and $p(x)=\int p(z)\,p(x\mid z)\,dz$.\\
+(b) $p(z\mid x)=p(x\mid z)\,p(z)/p(x)$.\\
+(c) $p(x)$ adds up the decoder over every possible code. With a neural decoder this integral has no closed form.\\
+(d) The true posterior $p(z\mid x)$, which also needs $p(x)$ and so cannot be computed.
+\E
+To generate: draw a hidden cause $z$ from the prior, then draw $x$ from the decoder. The posterior goes backwards (from $x$ to $z$), and the encoder is a trained guess of it.
+
+\Q{Jensen's inequality on numbers, and where the bound comes from}
+(a) Two numbers, 1 and 9, with equal weight. Compute $\log$(average) and average($\log$), and the gap.\\
+(b) When is the gap zero?\\
+(c) In the ELBO derivation, what is being averaged, and when is the bound exact?
+\A
+(a) $\log\big(\tfrac12\cdot1+\tfrac12\cdot9\big)=\log5\approx1.609$. $\tfrac12\log1+\tfrac12\log9\approx\tfrac12(0+2.197)=1.099$. Gap $\approx0.511$.\\
+(b) Only when the numbers are equal.\\
+(c) The ratio $p(x,z)/q(z\mid x)$ is averaged under $q$. Moving the log inside gives the lower bound. It is exact only when that ratio does not change with $z$, which happens when $q(z\mid x)=p(z\mid x)$.
+\E
+Log is a curve that bends down, so the log of an average is always at least the average of the logs. That one fact turns the impossible $\log p(x)$ into the trainable ELBO.
+
+\Q{the two KL terms, and what the ELBO does and does not promise}
+True or false? Give one line of reason.\\
+(a) If $q(z\mid x)$ equals the true posterior, then $\KL(q\,\|\,p(z))=0$.\\
+(b) $\text{ELBO}\le\log p(x)$ for every encoder $q$.\\
+(c) Raising the ELBO always raises $\log p(x)$.\\
+(d) Removing the KL term turns the VAE back into a plain autoencoder.\\
+(e) A $\beta$-VAE with $\beta=0.5$ gives a tighter bound on $\log p(x)$ than $\beta=1$.
+\A
+(a) False. The gap $\KL(q\,\|\,p(z\mid x))$ becomes 0; the KL to the prior usually stays positive.\\
+(b) True. $\log p(x)=\text{ELBO}+\KL(q\,\|\,p(z\mid x))$ and a KL is never negative.\\
+(c) False. The ELBO can rise because the gap shrinks while $\log p(x)$ stays the same. It only reaches $\log p(x)$ if the encoder family can match the true posterior.\\
+(d) True. Only the reconstruction term is left.\\
+(e) False. $\beta=1$ is the bound. Other values are a training choice, not a tighter bound.
+\E
+Keep the two KLs apart: the KL to the \emph{prior} is inside the ELBO and is trained; the KL to the \emph{true posterior} is the gap and is never computed.
+
+% ============================================================
+\section{Part 3: The toy model with a closed form}
+
+Story used in this part: a hidden pull $z\sim\N(0,1)$, and the landing $x\mid z\sim\N(z,1)$. We observe one landing, $x=1$.
+
+\Q{marginal, posterior and a legal new sample in the toy model}
+(a) Find $p(x)$ and $\log p(x=1)$.\\
+(b) Find the true posterior $p(z\mid x=1)$.\\
+(c) Describe a legal way to draw a new landing.
+\A
+(a) $x=z+\varepsilon$ with independent $z,\varepsilon\sim\N(0,1)$, so $x\sim\N(0,2)$. Then $\log p(1)=-\tfrac12\log(4\pi)-\tfrac{1^2}{4}\approx-1.266-0.25=-1.516$.\\
+(b) Mean $x/2=0.5$, variance $1/(1+1)=0.5$: $p(z\mid x=1)=\N(0.5,\,0.5)$.\\
+(c) Draw $z\sim\N(0,1)$ from the prior, then $x\sim\N(z,1)$. Do not draw $z$ from $q(z\mid x)$; that is only for encoding a landing you already have.
+\E
+Variances of independent parts add, so $\mathrm{Var}(x)=2$. The posterior mean sits halfway between the prior mean 0 and the observation 1, and it is narrower than the prior because seeing $x$ tells you something.
+
+\Q{computing reconstruction, KL, ELBO and gap for three encoders}
+For $x=1$, use $\mathbb{E}_q[\log p(x\mid z)]=-0.919-\tfrac12\mathbb{E}_q[(x-z)^2]$ and $\mathbb{E}_q[(x-z)^2]=\mathrm{Var}_q(z)+(x-\text{mean}_q)^2$. Fill the table for
+$q_A=\N(0,1)$, $q_B=\N(0.5,0.5)$, $q_C=\N(1,1)$.
+\A
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+ & $q_A=\N(0,1)$ & $q_B=\N(0.5,0.5)$ & $q_C=\N(1,1)$\\
+\midrule
+$\mathbb{E}[(1-z)^2]$ & $1+1=2$ & $0.5+0.25=0.75$ & $1+0=1$\\
+Reconstruction & $-1.919$ & $-1.294$ & $-1.419$\\
+$\KL(q\,\|\,p(z))$ & $0$ & $0.222$ & $0.5$\\
+ELBO & $-1.919$ & $-1.516$ & $-1.919$\\
+$\log p(1)$ & $-1.516$ & $-1.516$ & $-1.516$\\
+Gap & $0.403$ & $0$ & $0.403$\\
+\bottomrule
+\end{tabular}
+\end{center}
+KL values: $q_B$: $\tfrac12(0.25+0.5-\log0.5-1)=\tfrac12(0.443)\approx0.222$. $q_C$: $\tfrac12(1+1-0-1)=0.5$.
+\E
+$q_A$ ignores $x$: it pays nothing to the prior but rebuilds badly. $q_C$ is centred on the landing and rebuilds better, but it is too far and too wide, so it pays 0.5 to the prior. Both end at the same ELBO for different reasons. $q_B$ is the exact posterior, so its ELBO touches $\log p(x)$ even though it pays a positive KL to the prior.
+
+\Q{checking the gap directly with the Gaussian-to-Gaussian KL}
+Use $\KL\big(\N(\mu_q,\sigma_q^2)\,\|\,\N(\mu_p,\sigma_p^2)\big)=\tfrac12\Big[\log\frac{\sigma_p^2}{\sigma_q^2}+\frac{\sigma_q^2+(\mu_q-\mu_p)^2}{\sigma_p^2}-1\Big]$ to compute $\KL(q_A\,\|\,p(z\mid x=1))$. Does it agree with the table?
+\A
+$\tfrac12\big[\log\tfrac{0.5}{1}+\tfrac{1+(0-0.5)^2}{0.5}-1\big]=\tfrac12[-0.693+2.5-1]\approx0.403$. Yes: $\log p(1)-\text{ELBO}_A=-1.516-(-1.919)=0.403$.
+\E
+The gap really is the KL from the encoder to the true posterior. On images we cannot compute it, so reporting an ELBO as if it were $\log p(x)$ repeats $q_A$'s mistake.
+
+\Q{one-sample chain rule through $z=\mu+\sigma\varepsilon$ in the toy model}
+$x=1$, $\mu=0.5$, $\sigma=1$, $\varepsilon=-1$. Loss $L=-\log p(x\mid z)+\KL$, with $\partial\log p(x\mid z)/\partial z=x-z$, $\partial\KL/\partial\mu=\mu$, $\partial\KL/\partial\sigma=\sigma-1/\sigma$.\\
+(a) Compute $z$ and the slope $x-z$.\\
+(b) Compute $\partial\log p/\partial\mu$ and $\partial\log p/\partial\sigma$.\\
+(c) Compute $\partial L/\partial\mu$ and $\partial L/\partial\sigma$. Which way does one gradient step move $\mu$ and $\sigma$?\\
+(d) The average slope over all $\varepsilon$ is $\mathbb{E}[\partial\log p/\partial\sigma]=-\sigma$. Compare it with this sample.\\
+(e) What happens to $\sigma$'s reconstruction gradient if $\varepsilon=0$ is always used?
+\A
+(a) $z=0.5+1\cdot(-1)=-0.5$. Slope $=1-(-0.5)=1.5$.\\
+(b) $\partial\log p/\partial\mu=1.5\cdot1=1.5$. $\partial\log p/\partial\sigma=1.5\cdot\varepsilon=-1.5$.\\
+(c) KL slopes: $\mu=0.5$ and $1-1=0$. So $\partial L/\partial\mu=-1.5+0.5=-1.0$ and $\partial L/\partial\sigma=+1.5+0=1.5$. A step increases $\mu$ and decreases $\sigma$.\\
+(d) Average says $-1$, this sample says $-1.5$. Same sign here, different size; one sample is a noisy estimate.\\
+(e) $\partial z/\partial\sigma=\varepsilon=0$, so $\sigma$ gets no reconstruction signal and you are no longer training the ELBO.
+\E
+The sample landed left of $x$, so moving $\mu$ right helps the rebuild. Because this sample came from the left tail, a narrower cloud would also help it. One noisy $\varepsilon$ per point is the usual estimator.
+
+% ============================================================
+\section{Part 4: VAE mechanics: KL, log-variance, reparameterization, one step}
+
+\Q{closed-form KL of a diagonal Gaussian}
+$q=\N\big(\mu,\mathrm{diag}(\sigma^2)\big)$ with $\mu=(1,\,0,\,-2)$ and $\sigma^2=(1,\,0.5,\,2)$; $p=\N(0,I)$. Compute each term of $\tfrac12\sum_j(\mu_j^2+\sigma_j^2-\log\sigma_j^2-1)$ and the total. Which coordinate costs the most?
+\A
+Term 1: $\tfrac12(1+1-0-1)=0.5$.\\
+Term 2: $\tfrac12(0+0.5-\log0.5-1)=\tfrac12(-0.5+0.693)\approx0.097$.\\
+Term 3: $\tfrac12(4+2-\log2-1)=\tfrac12(5-0.693)\approx2.153$.\\
+Total $\approx2.750$. The third coordinate costs the most.
+\E
+KL adds up over independent coordinates. Coordinate 3 is both far from 0 (mean $-2$) and wider than the prior, so it pays the most. A coordinate with $\mu=0,\ \sigma^2=1$ would pay exactly 0.
+
+\Q{KL gradients with respect to $\mu$, $\log\sigma^2$ and $\sigma$}
+One coordinate: $\mu=-1.5$, $v=\log\sigma^2=1$. Using $\KL_j=\tfrac12(\mu^2+e^v-v-1)$:\\
+(a) Compute $\partial\KL/\partial\mu$ and $\partial\KL/\partial v$.\\
+(b) Compute $\sigma$ and $\partial\KL/\partial\sigma=\sigma-1/\sigma$.\\
+(c) In which direction does gradient descent move $\mu$ and $v$?
+\A
+(a) $\partial\KL/\partial\mu=\mu=-1.5$. $\partial\KL/\partial v=\tfrac12(e^1-1)\approx0.859$.\\
+(b) $\sigma=e^{v/2}=e^{0.5}\approx1.649$. $\partial\KL/\partial\sigma\approx1.649-0.607=1.042$.\\
+(c) $\mu$ goes up toward 0; $v$ goes down, so $\sigma^2$ shrinks toward 1.
+\E
+The mean is pulled to 0 with a force equal to the mean itself. The variance slope is zero at $\sigma^2=1$, positive when the cloud is wider than the prior, negative when narrower. Check: $\partial\KL/\partial v=\partial\KL/\partial\sigma\cdot\sigma/2=1.042\times0.824\approx0.859$.
+
+\Q{why the encoder outputs $\log\sigma^2$, and converting it}
+(a) Why does the network output $v=\log\sigma^2$ instead of $\sigma$?\\
+(b) Find $\sigma^2$ and $\sigma$ for $v=\log4$, $v=0$ and $v=-3$.\\
+(c) In code, \texttt{std = exp(0.5 * logvar)}. Where does the 0.5 come from?
+\A
+(a) Any real number is a valid $v$, and $\sigma^2=e^v$ is then always positive, so no constraint is needed on the raw output.\\
+(b) $v=\log4$: $\sigma^2=4,\ \sigma=2$. $v=0$: $\sigma^2=1,\ \sigma=1$. $v=-3$: $\sigma^2=e^{-3}\approx0.050,\ \sigma\approx0.223$.\\
+(c) $\sigma=\sqrt{\sigma^2}=e^{v/2}$.
+\E
+A raw output of $-3$ would be an illegal $\sigma$, but it is a perfectly good log-variance meaning a narrow cloud.
+
+\Q{reading the assignment's KL line of code}
+The code is \texttt{kl = -0.5 * mean(1 + logvar - mu**2 - exp(logvar))}.\\
+(a) Show one term equals $\tfrac12(\mu^2+e^v-v-1)$.\\
+(b) Evaluate it for \texttt{mu}$=0$, \texttt{logvar}$=\log0.5$.\\
+(c) The formula in the notes uses a sum; the code uses a mean. Does that change the direction of training?
+\A
+(a) $-\tfrac12(1+v-\mu^2-e^v)=\tfrac12(\mu^2+e^v-v-1)$, just distributing the minus sign.\\
+(b) $-0.5(1-0.693-0-0.5)=-0.5(-0.193)\approx0.097$, the same as term 2 of the earlier KL question.\\
+(c) No. Sum and mean differ by a positive constant, so the gradients point the same way; only the size changes.
+\E
+Logging \texttt{recon} and \texttt{kl} separately is how you spot posterior collapse (KL near zero while recon stalls).
+
+\Q{the reparameterization trick: value, derivatives and distribution}
+$\mu=2$, $\sigma=0.5$, $\varepsilon=-2$.\\
+(a) Compute $z$, $\partial z/\partial\mu$, $\partial z/\partial\sigma$.\\
+(b) If $\sigma$ came from $v=\log\sigma^2$, compute $\partial z/\partial v=\tfrac12\sigma\varepsilon$.\\
+(c) Show that $z=\mu+\sigma\varepsilon$ has mean $\mu$ and variance $\sigma^2$. For $\mu=3,\sigma=2$, what $z$ do $\varepsilon=-1,0,1$ give?
+\A
+(a) $z=2+0.5(-2)=1$. $\partial z/\partial\mu=1$. $\partial z/\partial\sigma=\varepsilon=-2$.\\
+(b) $\tfrac12(0.5)(-2)=-0.5$.\\
+(c) $\mathbb{E}[z]=\mu+\sigma\mathbb{E}[\varepsilon]=\mu$ and $\mathrm{Var}(z)=\sigma^2\mathrm{Var}(\varepsilon)=\sigma^2$. Values: $1,\ 3,\ 5$.
+\E
+The random part $\varepsilon$ no longer depends on the weights, so $z$ is ordinary arithmetic and backprop can pass through it. The distribution of $z$ is unchanged; only the way we write the draw changes.
+
+\Q{one full VAE training step: both losses and both gradient routes}
+One coordinate: $\mu=0.5$, $v=\log\sigma^2=0$, $\varepsilon=1$. The decoder returns $z$ itself; target $x=1$. Reconstruction loss $\tfrac12(z-x)^2$, plus the closed-form KL.\\
+(a) Compute $z$, $\ell_{rec}$, $\KL$, and the total.\\
+(b) Compute $\partial(\ell_{rec}+\KL)/\partial\mu$ and $\partial(\ell_{rec}+\KL)/\partial v$, showing both routes.\\
+(c) What would the two gradients be if the code were drawn without reparameterization?
+\A
+(a) $\sigma=1$, $z=0.5+1\cdot1=1.5$. $\ell_{rec}=\tfrac12(0.5)^2=0.125$. $\KL=\tfrac12(0.25+1-0-1)=0.125$. Total $=0.25$.\\
+(b) $\partial\ell_{rec}/\partial z=z-x=0.5$.\\
+$\mu$: reconstruction $0.5\cdot1=0.5$, KL $=\mu=0.5$, total $1.0$.\\
+$v$: reconstruction $0.5\cdot\tfrac12\sigma\varepsilon=0.5\cdot0.5=0.25$, KL $=\tfrac12(\sigma^2-1)=0$, total $0.25$.\\
+(c) $\mu$ gets only the KL part, 0.5. $v$ gets 0.
+\E
+The sample overshot the target and the mean is away from 0, so both routes push $\mu$ down. The positive $v$ gradient shrinks $\sigma$ a little, because this sample was thrown too far. The reconstruction route exists only because $\partial z/\partial\mu=1$.
+
+\Q{diagnosing a training loop that samples without reparameterization}
+(a) A loop draws \texttt{z = normal(mu, std)} from a library sampler that passes no gradient. Which parts still get a reconstruction gradient: the decoder, $\mu$, $\log\sigma^2$?\\
+(b) What does the encoder end up learning?\\
+(c) Another loop always uses $\varepsilon=0$. What model is it really training?
+\A
+(a) Only the decoder. $\mu$ and $\log\sigma^2$ get no reconstruction gradient; they still get the KL gradient, because the KL does not pass through $z$.\\
+(b) With only the KL acting on it, the encoder is pulled toward $\mu=0,\ \sigma^2=1$ for every $x$, so the code stops carrying information about $x$.\\
+(c) $z=\mu$ exactly. It is an autoencoder whose codes are pulled toward 0 by the KL; $\sigma$ never affects the rebuild and is only trained by the KL.
+\E
+The decoder sees a number either way, so it trains. The encoder can only learn from the rebuild if the draw is written as $\mu+\sigma\varepsilon$ with a real, random $\varepsilon$.
+
+% ============================================================
+\section{Part 5: After training: generation, failures and VAE variants}
+
+\Q{reading a training log: posterior collapse}
+A VAE logs (per epoch): epoch 1: recon $=210$, kl $=15$; epoch 5: recon $=190$, kl $=0.02$; epoch 10: recon $=189$, kl $=0.01$. The decoder is a strong PixelCNN.\\
+(a) Name the failure.\\
+(b) Why can a strong decoder cause it?\\
+(c) Give three fixes.
+\A
+(a) Posterior collapse: $q(z\mid x)\approx p(z)$ for every $x$, so the code carries almost nothing.\\
+(b) The decoder can explain each pixel from the other pixels, so it learns to ignore $z$, and the cheapest thing for the encoder is to copy the prior (KL $\to0$).\\
+(c) Lower $\beta$ for a few epochs (e.g.\ $\beta=0.1$) or KL annealing (start the KL weight small and raise it), free bits (allow some KL per coordinate for free), or a weaker decoder.
+\E
+The sign is KL near zero while the reconstruction stops improving. None of the fixes is guaranteed; it depends on the model and data.
+
+\Q{effect of $\beta$ in a $\beta$-VAE}
+Describe what happens to reconstructions and to the code space for (a) $\beta=4$ and (b) $\beta=0.1$. (c) Does a nice-looking $\beta$-VAE prove that coordinate 1 means ``slant''?
+\A
+(a) More weight on matching the prior: worse reconstructions, a cleaner code space, and coordinates often become more independent.\\
+(b) Less pull to the prior: better reconstructions, but holes can remain, so prior samples may land where the decoder was not trained.\\
+(c) No. $\beta$ is a knob, not a proof that each coordinate has a meaning.
+\E
+$\beta$ trades rebuild quality against how well the codes fill the prior.
+
+\Q{generating new data, conditional VAE}
+(a) After training, list the steps to generate a new image. Is the encoder used?\\
+(b) A conditional VAE was trained with digit labels $y$. How do you generate a new ``7''? What does its ELBO bound?
+\A
+(a) Draw $z\sim\N(0,I)$, then decode it (sample from $p(x\mid z)$ or take its mean). The encoder is not used.\\
+(b) Draw $z\sim p(z)$ and decode $(z,\,y=7)$. Its ELBO bounds $\log p(x\mid y)$.
+\E
+The encoder is only for turning an existing picture into a code. A new picture needs a fresh code from the prior.
+
+\Q{VQ-VAE: nearest code, gradient and sampling}
+Encoder output $z_e=(0.9,\,0.2)$. Codebook $e_1=(1,0)$, $e_2=(0,1)$, $e_3=(1,1)$.\\
+(a) Which code is chosen?\\
+(b) The lookup has zero derivative almost everywhere. How does the encoder get a gradient?\\
+(c) What keeps encoder outputs near their codes?\\
+(d) What extra model is needed to sample new images?
+\A
+(a) Squared distances: $e_1$: $0.01+0.04=0.05$; $e_2$: $0.81+0.64=1.45$; $e_3$: $0.01+0.64=0.65$. Choose $e_1$.\\
+(b) Straight-through: the decoder's gradient is copied to the encoder as if the lookup were the identity.\\
+(c) A commitment loss.\\
+(d) A prior over codebook indices, often an autoregressive model.
+\E
+VQ-VAE swaps the Gaussian cloud for a discrete pick from a learned list of vectors, so it needs its own prior to sample.
+
+\Q{comparing autoencoder, VAE and autoregressive models}
+Fill in for AE, VAE and an autoregressive model: what is the code, how is $\log p(x)$ handled, how is a new sample made, and the typical failure.
+\A
+\begin{center}
+\begin{tabular}{p{2.6cm}p{4.3cm}p{4.6cm}p{4.3cm}}
+\toprule
+ & Autoencoder & VAE & Autoregressive\\
+\midrule
+Code & one vector $z=f(x)$ & $\mu(x)$, $\log\sigma^2(x)$ & none\\
+$\log p(x)$ & not defined & lower bound (ELBO) & exact by the chain rule\\
+New sample & not defined & $z\sim\N(0,I)$, one decode & one element at a time\\
+Typical failure & holes between codes & posterior collapse, gap & slow generation\\
+\bottomrule
+\end{tabular}
+\end{center}
+\E
+The VAE pays for a usable prior with the KL term and settles for a bound. The autoregressive model gets an exact likelihood but must generate step by step.
+
+% ============================================================
+\section{Part 6: Attention basics: Q, K, V, scaling and position}
+
+\Q{the meaning of query, key and value}
+(a) In one line each, what are $Q$, $K$ and $V$?\\
+(b) In a key--value memory, how is the output built?\\
+(c) How does the Transformer get $Q$, $K$, $V$ from the token matrix $X$?
+\A
+(a) Query: what this token is looking for. Key: what each token offers as a match. Value: the content that gets mixed once the matches are known.\\
+(b) Score the query against every key, turn scores into weights with softmax, and add up the values with those weights: $z=\sum_i p_i v_i$.\\
+(c) Three learned linear maps: $Q=XW^Q$, $K=XW^K$, $V=XW^V$.
+\E
+Keys decide \emph{how much} to read from each position; values decide \emph{what} is read.
+
+\Q{one query against three keys (scaled dot-product attention)}
+$q=[1,1]$; keys $k_1=[2,0]$, $k_2=[0,1]$, $k_3=[1,1]$; values $v_1=[1,0]$, $v_2=[0,1]$, $v_3=[2,2]$; $d_k=2$. Compute the scores, scaled scores, weights and output $z$.
+\A
+Scores $q\cdot k=[2,\,1,\,2]$. Scaled by $\sqrt2$: $[1.414,\,0.707,\,1.414]$.\\
+$e^{1.414}\approx4.113$, $e^{0.707}\approx2.028$, sum $\approx10.254$. Weights $\approx[0.401,\,0.198,\,0.401]$.\\
+$z\approx0.401[1,0]+0.198[0,1]+0.401[2,2]=[1.203,\,1.000]$.
+\E
+Keys 1 and 3 match the query equally well, so they share most of the weight. The output is mostly a mix of their values.
+
+\Q{why scores are divided by $\sqrt{d_k}$}
+(a) Two scores are $q\cdot k_1=2$ and $q\cdot k_2=6$ with $d_k=16$. Compute the softmax with and without scaling.\\
+(b) If query and key entries are independent with variance 1, what is the standard deviation of $q\cdot k$ for $d_k=64$?\\
+(c) Why is a near one-hot softmax bad for training?\\
+(d) What would go wrong if we divided by $d_k$ instead of $\sqrt{d_k}$?
+\A
+(a) Scaled ($\div4$): $[0.5,1.5]\to[0.269,\,0.731]$. Unscaled: $[2,6]\to[0.018,\,0.982]$.\\
+(b) Variance grows like $d_k=64$, so the standard deviation is $\sqrt{64}=8$. After dividing by $\sqrt{64}$ it is back to about 1.\\
+(c) When the softmax is almost all on one key, its slope is nearly zero, so little gradient flows.\\
+(d) Variance would shrink like $1/d_k$; for large $d_k$ all scores get close to 0 and the weights become nearly uniform.
+\E
+Dividing by $\sqrt{d_k}$ keeps the size of scores about the same for any head width. Vaswani et al.\ (2017) did this; Britz et al.\ (2017) had seen unscaled dots break down at large $d_k$.
+
+\Q{positional encoding: why it is needed and computing it}
+(a) Self-attention alone cannot tell word order. Why?\\
+(b) With $d_{model}=4$, compute $PE(p)$ for $p=0,1,2$ using $PE(p,2i)=\sin(p/10000^{2i/d})$, $PE(p,2i+1)=\cos(p/10000^{2i/d})$.\\
+(c) Which channel pair changes fast and which slowly?\\
+(d) The sinusoid has a value at position 5000. Does that mean a model trained on 512 tokens works at 5000?
+\A
+(a) It treats the input as a set: shuffling the tokens just shuffles the outputs the same way.\\
+(b) Pair $i=0$ uses $p$; pair $i=1$ uses $p/100$.\\
+$PE(0)=[0,\ 1,\ 0,\ 1]$.\\
+$PE(1)=[\sin1,\cos1,\sin0.01,\cos0.01]\approx[0.841,\ 0.540,\ 0.010,\ 1.000]$.\\
+$PE(2)\approx[0.909,\ -0.416,\ 0.020,\ 1.000]$.\\
+(c) Pair 0 changes fast; pair 1 changes slowly (frequency falls as $i$ grows).\\
+(d) No. The input is defined, but the trained weights only saw scores from training lengths, so quality still drops.
+\E
+The model input is $X=E+PE$. Mixing fast and slow waves gives every position a different fingerprint, for both nearby and far positions.
+
+\Q{what attention does when tokens are identical}
+Two tokens with identical vectors $[1,1]$, identity projections, $d_k=2$. Compute the attention matrix. What does this show?
+\A
+Every score is $2/\sqrt2=1.414$, so each row is $[0.5,\,0.5]$. Both outputs are identical.
+\E
+Without anything to tell the tokens apart, attention cannot prefer one over the other and carries no order. Adding a positional encoding makes the vectors differ.
+
+% ============================================================
+\section{Part 7: Self, masked and cross-attention, and the encoder--decoder}
+
+\Q{one encoder self-attention step by hand, with the residual}
+$X=\begin{pmatrix}1&1\\0&1\end{pmatrix}$ (rows are tokens), $W^Q=W^K=W^V=I$, $d_k=2$. Compute $QK^\top$, the scaled scores, $A$, $Z=AV$ and $H=X+Z$.
+\A
+$QK^\top=XX^\top=\begin{pmatrix}2&1\\1&1\end{pmatrix}$. Scaled: $\begin{pmatrix}1.414&0.707\\0.707&0.707\end{pmatrix}$.\\
+Row 1: $e^{1.414}=4.113$, $e^{0.707}=2.028$, so $[0.670,\,0.330]$. Row 2: equal scores, so $[0.5,\,0.5]$.\\
+$Z=AX=\begin{pmatrix}0.670&1.000\\0.500&1.000\end{pmatrix}$,\quad $H=X+Z=\begin{pmatrix}1.670&2.000\\0.500&2.000\end{pmatrix}$.
+\E
+Token 1 matches itself best, so it keeps about two thirds of itself. Token 2 scores the same with both tokens, so it takes half of each. The residual adds the original vectors back; a real block would then apply layer norm and the feed-forward network.
+
+\Q{causal mask on one row, and why the mask goes on the scores}
+Decoder step $i=2$ of 3. $q_2=[2,0]$; $k_1=[1,0]$, $k_2=[0,1]$, $k_3=[1,1]$; $v_1=[1,0]$, $v_2=[0,1]$, $v_3=[5,5]$; $d_k=2$.\\
+(a) Write the $3\times3$ mask $M$.\\
+(b) Compute the masked weights and $z_2$.\\
+(c) Remove the mask. Recompute the weights and $z_2$. Which rule was broken?\\
+(d) Instead of masking the score, a student sets $v_3=0$. What are the weights and $z_2$ now, and why is this still wrong?
+\A
+(a) $M=\begin{pmatrix}0&-\infty&-\infty\\0&0&-\infty\\0&0&0\end{pmatrix}$.\\
+(b) Scores $[2,0,2]/\sqrt2=[1.414,\,0,\,1.414]$. Masked row $[1.414,\,0,\,-\infty]$. Weights $4.113/5.113\approx0.804$ and $1/5.113\approx0.196$: $[0.804,\,0.196,\,0]$. $z_2=[0.804,\,0.196]$.\\
+(c) Weights $[4.113,1,4.113]/9.226\approx[0.446,\,0.108,\,0.446]$, $z_2\approx[2.675,\,2.337]$. The future token's big value leaked in. This breaks the decoder's causal mask (Vaswani et al.\ 2017, \S3.2.3).\\
+(d) Weights stay $[0.446,\,0.108,\,0.446]$ and $z_2\approx[0.446,\,0.108]$. The future position still takes 44.6\% of the weight; it is just thrown away, so the real tokens are under-weighted.
+\E
+Adding $-\infty$ to the score makes $e^{-\infty}=0$, which removes the future position from the softmax total. Then the allowed weights add up to 1 by themselves.
+
+\Q{cross-attention: one decoder query reading the encoder memory}
+Decoder query $q=[0,2]$. Encoder memory rows $h_1=[1,0]$, $h_2=[0,1]$, $h_3=[1,1]$, with $K=V=H$, $d_k=2$.\\
+(a) Compute the weights and $z$.\\
+(b) The target has 4 positions. What is the shape of the full cross-attention matrix $A$? Is there a causal mask?
+\A
+(a) Scores $[0,2,2]/\sqrt2=[0,\,1.414,\,1.414]$.\\
+Weights $[1,\,4.113,\,4.113]/9.226\approx[0.108,\,0.446,\,0.446]$, so $z\approx[0.554,\,0.892]$.\\
+(b) $4\times3$ (target positions $\times$ source positions). No causal mask: the whole source is already known, so every target position may read every source position.
+\E
+The arithmetic is the same as self-attention. Only the sources change: the query comes from the decoder, keys and values come from the encoder output.
+
+\Q{a decisive cross-attention query}
+Use the slides' encoder output $H=\begin{pmatrix}1.670&0.330\\0.330&1.670\end{pmatrix}$, $K=V=H$, $d_k=2$, and the decoder query $q=[1,-1]$. Compute the weights and $z$. Compare with the slides' query $[1,0]$, which gave weights $[0.721,0.279]$.
+\A
+Scores $q\cdot h_1=1.34$, $q\cdot h_2=-1.34$. Scaled: $[0.948,\,-0.948]$. Weights $\approx[0.869,\,0.131]$.\\
+$z\approx0.869[1.670,0.330]+0.131[0.330,1.670]\approx[1.495,\,0.505]$.
+\E
+This query rewards the first coordinate \emph{and} penalises the second, so the gap between scores is larger and the read leans harder on token 1 (87\% vs 72\%). $z$ still lies between the two rows of $H$.
+
+\Q{the three attentions side by side}
+For self-attention, masked self-attention and cross-attention, give: where $Q$ comes from, where $K,V$ come from, the shape of $A$ (source length $n=6$, target length $m=4$), the mask, and where it is used.
+\A
+\begin{center}
+\begin{tabular}{p{3cm}p{3.6cm}p{4.2cm}p{4.2cm}}
+\toprule
+ & Self-attention & Masked self-attention & Cross-attention\\
+\midrule
+$Q$ from & source $X$ & target $Y$ & target $Y$\\
+$K,V$ from & source $X$ & target $Y$ & encoder output $H$\\
+Shape of $A$ & $6\times6$ & $4\times4$ & $4\times6$\\
+Mask & none & $-\infty$ above the diagonal & none\\
+Used in & encoder & decoder, 1st sublayer & decoder, 2nd sublayer\\
+\bottomrule
+\end{tabular}
+\end{center}
+\E
+All three are the same formula $\mathrm{softmax}(QK^\top/\sqrt{d_k}+M)V$. Only who supplies $Q$, who supplies $K,V$, and what $M$ holds change.
+
+\Q{checking matrix shapes in a full encoder--decoder}
+Source length 10, target length 7, $d_{model}=512$, $H=8$ heads. For one head give the shapes of $Q,K,V,A,Z$ in (a) encoder self-attention, (b) decoder masked self-attention, (c) cross-attention. (d) What is the shape after concatenating the heads and applying $W^O$?
+\A
+$d_k=d_v=512/8=64$.\\
+(a) $Q,K,V$: $10\times64$; $A$: $10\times10$; $Z$: $10\times64$.\\
+(b) $Q,K,V$: $7\times64$; $A$: $7\times7$, lower-triangular; $Z$: $7\times64$.\\
+(c) $Q$: $7\times64$; $K,V$: $10\times64$; $A$: $7\times10$; $Z$: $7\times64$.\\
+(d) Concatenate 8 heads: $7\times512$. $W^O$ is $512\times512$, so the output is $7\times512$.
+\E
+The rows of $Z$ always follow the queries, so the output length is the length of whatever supplied $Q$.
+
+\Q{tracing the decoder through a translation}
+Source: \emph{a red apple}. Target: \emph{une pomme rouge} (rouge = red, placed after the noun).\\
+(a) How many times does the encoder run?\\
+(b) At the step that writes \emph{rouge}, what is the decoder input, and which token supplies the cross-attention query?\\
+(c) Which target positions can masked self-attention read at that step?\\
+(d) How many decoder steps are needed in total?\\
+(e) Why can ``red'' be written after ``apple'' even though it came first in the source?
+\A
+(a) Once.\\
+(b) Input: \texttt{<s>} \emph{une pomme}. The query comes from the latest position, \emph{pomme}.\\
+(c) \texttt{<s>}, \emph{une} and \emph{pomme}. Not \emph{rouge}; it does not exist yet.\\
+(d) Four: \emph{une}, \emph{pomme}, \emph{rouge}, \texttt{</s>}.\\
+(e) The encoder already stored $h_{\text{red}}$ before decoding started, and cross-attention can read any source position at any step.
+\E
+The encoder output $H$ is computed once and read at every step. The decoder reads its own past through the mask and the source through cross-attention.
+
+\Q{training versus generation in the decoder}
+Why can the decoder be trained on the whole target sentence in one pass, but must generate one token at a time?
+\A
+In training the whole correct target is known. It is fed in shifted right (starting with \texttt{<s>}), and the causal mask stops each position from reading later ones, so all positions can be computed at once. In generation the next token does not exist until it is chosen, so steps must be run one after another.
+\E
+The mask makes one parallel pass behave exactly like many step-by-step passes.
+
+% ============================================================
+\section{Part 8: Multi-head, multi-query and grouped-query attention}
+
+\Q{head width and the key--value cache}
+$d_{model}=768$, $H=12$ heads.\\
+(a) What is $d_k$ per head, and what is the width after concatenation?\\
+(b) Per token per layer, how many vectors does the cache store for MHA, for GQA with $G=4$, and for MQA?\\
+(c) For 1000 past tokens in one layer, how many cached vectors does MHA store?\\
+(d) What are $G=H$ and $G=1$ called?
+\A
+(a) $768/12=64$; twelve heads of width 64 concatenate back to 768, the width $W^O$ expects.\\
+(b) MHA: $2H=24$. GQA: $2G=8$. MQA: 2.\\
+(c) $24\times1000=24{,}000$.\\
+(d) $G=H$ is multi-head attention; $G=1$ is multi-query attention.
+\E
+Each key head needs one key and one value per past token. Sharing key/value heads shrinks the cache, which is what limits long generation.
+
+\Q{MHA versus MQA on scalar heads}
+Two positions, scalar heads, $d_k=1$ (no scaling). Head 1: $q=2$, $k=(1,0)$, $v=(1,5)$. Head 2: $q=1$, $k=(0,0)$, $v=(4,2)$.\\
+(a) Compute each head's weights and output under MHA.\\
+(b) Under MQA both heads share head 1's memory $k=(1,0)$, $v=(1,5)$. Recompute.\\
+(c) Which head changed and why? How did the cache size change?
+\A
+(a) Head 1: scores $(2,0)$, weights $(7.389,1)/8.389\approx(0.881,0.119)$, output $0.881+5(0.119)\approx1.477$. Head 2: scores $(0,0)$, weights $(0.5,0.5)$, output $3$. Concat $[1.477,\,3]$.\\
+(b) Head 1 unchanged: $1.477$. Head 2: scores $(1,0)$, weights $(0.731,0.269)$, output $0.731+5(0.269)\approx2.076$. Concat $[1.477,\,2.076]$.\\
+(c) Head 2 changed because it lost its own key and value. Head 1 kept the same memory, so it did not move. The cache drops from 4 vectors to 2.
+\E
+Heads that share a key and value still differ because each has its own query. Sharing only changes the head whose memory was replaced.
+
+\Q{grouped-query attention with four heads in two groups}
+$H=4$, $G=2$. Group A (heads 1, 2): $k=(1,0)$, $v=(0,2)$. Group B (heads 3, 4): $k=(0,1)$, $v=(4,0)$. Queries $q=(2,\,0,\,1,\,3)$, scalar, no scaling.\\
+(a) Compute the four outputs.\\
+(b) Which heads never see group B's key?\\
+(c) How do Ainslie et al.\ turn a trained MHA model into GQA?
+\A
+(a) Head 1: scores $(2,0)$, weights $(0.881,0.119)$, output $0.119\cdot2\approx0.238$.\\
+Head 2: scores $(0,0)$, weights $(0.5,0.5)$, output $1.0$.\\
+Head 3: scores $(0,1)$, weights $(0.269,0.731)$, output $0.269\cdot4\approx1.076$.\\
+Head 4: scores $(0,3)$, weights $(0.047,0.953)$, output $0.047\cdot4\approx0.190$.\\
+(b) Heads 1 and 2.\\
+(c) Average the key (and value) heads inside each group, then train a bit more.
+\E
+Inside one group, outputs still differ because the queries differ. A query of 0 cannot prefer any key, so it gives equal weights. $G$ is the only switch between MHA ($G=4$) and MQA ($G=1$).
+
+% ============================================================
+\section{Part 9: Limits, model families and who did what}
+
+\Q{the quadratic cost of attention}
+(a) How many scores does one head compute per layer for $n=2048$ tokens? What happens if $n$ doubles?\\
+(b) How does the key--value cache grow with $n$?\\
+(c) Sparse and linear attention remove the $n^2$ cost. What do they give up?
+\A
+(a) $2048^2=4{,}194{,}304$ scores. Doubling $n$ multiplies this by 4.\\
+(b) Linearly in $n$.\\
+(c) A softmax row can put almost all its weight on one key. A fixed feature map or a sparse pattern generally cannot do that for every query, so sharp exact lookups (like copying one position) can suffer.
+\E
+Long prompts are often limited by the $n\times n$ score matrix; long generations by the cache.
+
+\Q{an attention output is a weighted average of the values}
+Values $v_1=(0,0)$, $v_2=(2,0)$, $v_3=(0,2)$. Which outputs are possible for a single attention read: (a) $(1,1)$, (b) $(2,2)$, (c) $(-1,0)$? (d) Where must information that is not in the values come from?
+\A
+(a) Possible: weights $(0,\,0.5,\,0.5)$.\\
+(b) Impossible: weights are non-negative and add to 1, which forces $z_1+z_2\le2$.\\
+(c) Impossible: no coordinate can go below the smallest value, 0.\\
+(d) From the residual connection (which adds the input back) and the feed-forward network or later layers.
+\E
+The output always lies inside the triangle formed by the value vectors. A count or a parity bit, for example, cannot be produced by the mixing alone.
+
+\Q{what pruning and attention maps do and do not prove}
+You zero head 3 and copy accuracy does not change. In a head you kept, a token puts weight 0.9 on source position 5.\\
+(a) What may you conclude about head 3?\\
+(b) May you conclude the model needs position 5 to copy? What test would check it?
+\A
+(a) Head 3 is not load-bearing for this copy metric (the pruning result of Voita et al.; Michel et al.\ found one head often keeps most of the quality).\\
+(b) No. Jain and Wallace showed different attention maps can give almost the same output. Replace row 5 of the memory with another row, recompute, and see whether the output changes. Only then is the 0.9 evidence of a cause.
+\E
+An attention weight describes the mixture; it is not by itself a reason.
+
+\Q{the three uses of the same block}
+For the original Transformer, BERT and GPT, say which stacks are kept, which attention is used, whether there is cross-attention, and how each is trained.
+\A
+Original: encoder and decoder; self, masked and cross-attention; trained on translation.\\
+BERT: encoder only; bidirectional self-attention (no causal mask); no cross-attention; trained to fill in masked tokens.\\
+GPT: decoder only; causal (masked) self-attention; no cross-attention because there is no encoder; trained to predict the next token.
+\E
+The $Q,K,V$ operation is the same in all three. What changes is which tokens are allowed to supply keys.
+
+\Q{matching ideas to papers}
+Name the paper for each: (a) the decoder state scores encoder states and takes a weighted sum, for translation; (b) score as a dot product $q^\top k$; (c) memory stored as key--value pairs, a query reads the values; (d) learned $W^Q,W^K,W^V$, the $1/\sqrt{d_k}$ scale, the causal mask, cross-attention and the sinusoid; (e) evidence that unscaled dots fail at large $d_k$; (f) one shared key/value head; (g) key/value heads in groups; (h) encoder-only model trained on masked tokens; (i) most heads can be pruned; (j) attention weights are not an explanation; (k) facts in the middle of a long context are missed; (l) rotary position; (m) linear distance penalty instead of position vectors.
+\A
+(a) Bahdanau, Cho, Bengio (2015). (b) Luong et al.\ (2015). (c) Miller et al.\ (2016). (d) Vaswani et al.\ (2017). (e) Britz et al.\ (2017). (f) Shazeer (2019), MQA. (g) Ainslie et al.\ (2023), GQA. (h) Devlin et al.\ (2019), BERT. (i) Voita et al.\ (2019); also Michel, Levy, Neubig (2019). (j) Jain and Wallace (2019). (k) Liu et al.\ (2024). (l) Su et al.\ (2021), RoPE. (m) Press et al.\ (2022), ALiBi.
+\E
+The 2017 paper did not invent attention; it packed earlier pieces into matrices, scaled the scores, added the mask and position, and made attention the whole backbone.
+
+\Q{length and position: what is still open}
+(a) Why does a model trained on 512 tokens degrade at 2048 tokens even with sinusoidal position?\\
+(b) How do rotary embeddings and ALiBi handle position, in one line each? Do they solve the problem?\\
+(c) Describe a simple experiment to test ``lost in the middle'' in an encoder--decoder.
+\A
+(a) The position values exist, but $W^Q$, $W^K$ and the feed-forward layer were only trained on the scores that appear at training lengths.\\
+(b) Rotary: rotate queries and keys by position so the score depends on the distance between positions. ALiBi: add a per-head penalty that grows with distance, with no position vector. Both help but still degrade past the training length.\\
+(c) Put one marked token at the start, the middle or the end of the source with equal padding elsewhere. Record the cross-attention weight on it and the copy accuracy. A drop only in the middle shows the U-shape; report the seed and a simple baseline too.
+\E
+Being defined everywhere is not the same as working everywhere; the trained weights decide that.
+
+% ============================================================
+\section{Part 10: Quick-fire review}
+
+\Q{mixed true/false across all topics}
+(a) An autoencoder with $k\ge d$ and no extra penalty can reach zero loss without learning anything.\\
+(b) In a denoising autoencoder the loss compares $\xh$ with $\tilde x$.\\
+(c) A linear undercomplete autoencoder with squared error finds the PCA subspace.\\
+(d) The VAE encoder outputs a sample $z$.\\
+(e) $\partial z/\partial\mu=1$ under reparameterization.\\
+(f) A coordinate with $\mu=0,\ \sigma^2=1$ gets no KL gradient.\\
+(g) In cross-attention the keys come from the decoder.\\
+(h) Cross-attention needs the source and target to have the same length.\\
+(i) MQA heads all produce the same output.\\
+(j) The encoder is rerun at every decoder step.
+\A
+(a) True. (b) False, it compares with the clean $x$. (c) True. (d) False, it outputs $\mu$ and $\log\sigma^2$; $z$ is made by $\mu+\sigma\varepsilon$. (e) True. (f) True, both $\mu$ and $\tfrac12(\sigma^2-1)$ are 0. (g) False, keys and values come from the encoder; the query comes from the decoder. (h) False, $A$ is $m\times n$. (i) False, each head has its own query. (j) False, $H$ is computed once and reused.
+\E
+Each statement checks one rule from the slides; if you missed one, go back to the matching part above.
+
+% ============================================================
+
+\end{document}
