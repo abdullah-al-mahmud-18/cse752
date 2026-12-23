@@ -1,0 +1,194 @@
+% ============================================================
+\subsection*{The Encoder as an Approximate Posterior}
+
+\subsubsection*{Meaning of the Equation $q_\phi(z \mid x)$}
+
+\[
+q_\phi(z \mid x) = \mathcal{N}\big(\mu_\phi(x),\ \mathrm{diag}(\sigma^2_\phi(x))\big)
+\]
+
+This describes what the encoder does: given an input $x$ (say, an image), it outputs a guess of which codes $z$ could have produced that $x$.
+
+\begin{itemize}
+  \item $q_\phi(z \mid x)$: the encoder network with weights $\phi$. It is a stand-in for the true posterior $p(z \mid x)$, which cannot be computed because $p(x)$ in the denominator of Bayes' rule is an integral we cannot solve.
+  \item $\mathcal{N}(\mu_\phi(x), \mathrm{diag}(\sigma^2_\phi(x)))$: the guess is a bell curve (Gaussian). The encoder looks at $x$ and outputs two vectors. $\mu_\phi(x)$ is the centre of the bell curve, the most likely code. $\sigma^2_\phi(x)$ is the spread, meaning how unsure the encoder is about each dimension of $z$.
+  \item $\mathrm{diag}$: each dimension of $z$ gets its own spread, and the dimensions are treated as independent (no correlations between them). This keeps it cheap.
+\end{itemize}
+
+In short, instead of solving Bayes' rule exactly, the VAE trains a network to read $x$ and output a mean and a variance for each latent dimension.
+
+\subsubsection*{Each Dimension of $z$ Gets Its Own Spread}
+
+Say $z$ has 2 dimensions, and for one image $x$ the encoder outputs:
+\begin{itemize}
+  \item $\mu = [0.5,\ -1.2]$, the centre for each dimension
+  \item $\sigma^2 = [0.01,\ 2.0]$, the spread for each dimension
+\end{itemize}
+
+So the encoder is saying: ``I am very sure $z_1$ is near $0.5$ (tiny spread), but $z_2$ could be anywhere around $-1.2$ (big spread).'' Each dimension gets its own uncertainty level, and that level changes with every input $x$.
+
+$\mathrm{diag}$ means those spreads sit only on the diagonal of the covariance matrix, and everything else is 0:
+\[
+\begin{bmatrix} 0.01 & 0 \\ 0 & 2.0 \end{bmatrix}
+\]
+
+The zeros mean the encoder never says things like ``if $z_1$ is high, $z_2$ is probably low.'' Each dimension is guessed separately. So for a $d$-dimensional $z$, the encoder only has to output $d$ spreads instead of a full $d \times d$ matrix.
+
+\subsubsection*{Why $\sigma^2$ Is Forced to Stay Positive}
+
+Variance measures how spread out the bell curve is, and a negative spread has no meaning. The maths breaks too: the Gaussian formula divides by $\sigma^2$ and takes its square root and log, which fail for zero or negative values.
+
+The catch is that a network's final layer can output any number, including $-3$. So instead of predicting $\sigma^2$ directly, it predicts $\log \sigma^2$, which is allowed to be any number. Then $\sigma^2 = \exp(\log \sigma^2)$ is always positive. For example, an output of $-3$ gives $\sigma^2 = e^{-3} \approx 0.05$.
+
+A side benefit is that training is more stable. Tiny variances like $0.0001$ become a manageable $-9.2$ in log space, which is easier for the network to learn.
+
+% ============================================================
+\subsection*{The Evidence Lower Bound (ELBO)}
+
+\[
+\log p(x) \ \geq\ \underbrace{\mathbb{E}_q[\log p(x \mid z)]}_{\text{reconstruction}} \ -\ \underbrace{\mathrm{KL}\big(q(z \mid x)\,\|\,p(z)\big)}_{\text{keep the cloud near the prior}}
+\]
+
+\subsubsection*{What $\log p(x)$ Means}
+
+$\log p(x)$ is how likely the model thinks a real data point $x$ is, such as one real image. A good generative model should give real data a high probability, so this is the number we really want to maximize. It is also called the \textbf{evidence}.
+
+To get it, you would have to add up over every possible code $z$:
+\[
+p(x) = \int p(x \mid z)\, p(z)\, dz
+\]
+This integral cannot be computed. So the VAE maximizes the ELBO instead, which is always less than or equal to $\log p(x)$. In the bar picture on the slide, $\log p(x)$ is the total height of the bar: the ELBO part plus the gap on top.
+
+\subsubsection*{The Reconstruction Term}
+
+The reconstruction term $\mathbb{E}_q[\log p(x \mid z)]$ measures how well the model can rebuild $x$ from its code.
+
+Take a real image $x$. The encoder gives a bell curve $q(z \mid x)$, and you sample a code $z$ from it. The decoder then turns $z$ back into an image, and $\log p(x \mid z)$ scores how close that output is to the original $x$. Higher means a better match. In practice this works out to a negative reconstruction loss, such as minus the squared error for Gaussian outputs or minus the cross-entropy for binary pixels.
+
+$\mathbb{E}_q[\cdot]$ means ``on average over codes $z$ drawn from $q(z \mid x)$.'' So the term asks: if I encode $x$, pick a likely code, and decode it, how well do I get $x$ back? In practice it is estimated with just one or a few sampled $z$'s per input.
+
+\subsubsection*{The KL Term}
+
+The KL term $\mathrm{KL}(q(z \mid x)\,\|\,p(z))$ is a penalty for how far the encoder's bell curve $q(z \mid x)$ drifts from the prior $p(z)$, which is usually a standard bell curve $\mathcal{N}(0, I)$ centred at 0 with spread 1. KL measures how different two distributions are. It is 0 when they match and grows as they differ.
+
+It is subtracted because without it, the encoder would cheat. It would put each input's cloud far away from the others with a tiny spread, which is great for reconstruction but leaves empty gaps in $z$-space. Later you generate new data by sampling $z$ from $\mathcal{N}(0, I)$, so those codes need to land in regions the decoder has actually learned. The KL term keeps every cloud near the centre and reasonably wide, so $z$-space stays filled in.
+
+The two terms pull against each other. Reconstruction wants sharp, separate codes, and KL wants them all to look like the prior. Training finds a balance between the two.
+
+\subsubsection*{What the Whole Equation Says}
+
+We want the model to make real data likely (a high $\log p(x)$), but we cannot calculate that directly. So we maximize a quantity that is guaranteed to sit at or below it, the ELBO, which has two parts:
+\begin{enumerate}
+  \item \textbf{Reconstruction:} encode $x$, decode it back, and reward getting $x$ back accurately.
+  \item \textbf{KL penalty:} keep each input's code cloud close to a standard bell curve, so the code space stays tidy and you can generate new data by sampling from it.
+\end{enumerate}
+
+Pushing the ELBO up also pushes $\log p(x)$ up. The gap between the two is $\mathrm{KL}(q(z \mid x)\,\|\,p(z \mid x))$, which measures how wrong the encoder's guess is compared with the true posterior, and it drops to zero only if the encoder's guess is exactly right.
+
+In one line: a VAE learns to rebuild its inputs well, while keeping its codes organized enough to sample from.
+
+\subsubsection*{$\beta$-VAE}
+
+A $\beta$-VAE is a regular VAE with one change: the KL term gets multiplied by a number $\beta$.
+\[
+\mathrm{ELBO}_\beta = \mathbb{E}_q[\log p(x \mid z)] - \beta \cdot \mathrm{KL}\big(q(z \mid x)\,\|\,p(z)\big)
+\]
+
+\begin{itemize}
+  \item $\beta = 1$: the standard VAE.
+  \item $\beta > 1$: a stronger push toward the prior. The model is forced to use its code dimensions sparingly, so each dimension tends to capture one separate factor, such as size, rotation, or position. This is called \textbf{disentanglement}. The cost is blurrier reconstructions.
+  \item $\beta < 1$: sharper reconstructions, but a messier code space that is worse for sampling.
+\end{itemize}
+
+So $\beta$ is a dial between ``rebuild $x$ accurately'' and ``keep the codes clean and organized.'' It was introduced by Higgins et al.\ (2017).
+
+% ============================================================
+\subsection*{The Reparameterization Trick}
+
+\subsubsection*{Why the Sample Has to Be Rewritten}
+
+\textbf{The problem:} in training, the encoder outputs $\mu$ and $\sigma$, then you randomly pick $z$ from that bell curve. Backpropagation needs to know ``if $\mu$ is nudged a little, how does $z$ change?'' With a random pick there is no answer to that, so the gradient stops at $z$ and the encoder cannot learn from the reconstruction loss.
+
+\textbf{The fix:} move the randomness out of the way. First draw plain noise $\varepsilon$ from a standard bell curve, $\mathcal{N}(0, I)$. This noise does not depend on any weights. Then build $z$ with simple arithmetic:
+\[
+\varepsilon \sim \mathcal{N}(0, I), \qquad z = \mu(x) + \sigma(x) \odot \varepsilon
+\]
+($\odot$ means multiply element by element.) The result is the same random sample as before, but now $z$ is just ``shift by $\mu$, scale by $\sigma$,'' and you can take derivatives of that:
+\begin{itemize}
+  \item $\partial z / \partial \mu = 1$: nudge $\mu$, and $z$ moves by the same amount.
+  \item $\partial z / \partial \sigma = \varepsilon$: nudge $\sigma$, and $z$ moves in proportion to the noise.
+\end{itemize}
+
+\textbf{The diagram:} $\varepsilon$ sits off to the side as a fixed input. The gradient flows from the reconstruction $\hat{x}$ back through $z$ to $\mu$ and $\sigma$ (the slide only draws the $\mu$ path), so the encoder can now be trained.
+
+\subsubsection*{Why a Random Sample Has No Derivative}
+
+Backprop works by asking ``if this input changes slightly, how much does the output change?'' That only has an answer when the output is a fixed function of the input, so the same input always gives the same output.
+
+``Draw $z$ from $\mathcal{N}(\mu, \sigma^2)$'' is not like that. Say $\mu = 2$ and $\sigma = 1$:
+\begin{itemize}
+  \item First draw: $z = 1.7$
+  \item Nudge $\mu$ to $2.01$ and draw again: $z = 3.4$
+\end{itemize}
+$z$ jumped by $1.7$, but almost all of that is just new randomness, not the nudge. Drawing again would give some other number. There is no single number that says ``$z$ moves this much per unit of $\mu$,'' so backprop has nothing to work with.
+
+With the trick, the noise is drawn first and then \textbf{held fixed}. Say $\varepsilon = 0.5$:
+\begin{itemize}
+  \item $\mu = 2 \ \Rightarrow\ z = 2 + 1 \times 0.5 = 2.5$
+  \item $\mu = 2.01 \ \Rightarrow\ z = 2.01 + 1 \times 0.5 = 2.51$
+\end{itemize}
+Now nudging $\mu$ by $0.01$ moves $z$ by exactly $0.01$, every time. That fixed relationship is the derivative $\partial z / \partial \mu = 1$. The randomness is still there; it has just been moved into $\varepsilon$, where it does not block the gradient.
+
+% ============================================================
+\subsection*{Practice Questions with Worked Answers}
+
+\subsubsection*{Q1. Encoder vs Autoencoder}
+
+\textbf{Question:} In one sentence: what is an encoder, and what extra piece turns an encoder into an autoencoder?
+
+\textbf{Answer:} An encoder squeezes an input $x$ into a shorter code $z$. To make it an autoencoder you add a decoder that turns $z$ back into $\hat{x}$. Both are trained together so that $\hat{x}$ comes out close to $x$.
+
+\subsubsection*{Q2. Computing $z = Wx$ and the Reconstruction Error}
+
+\textbf{Question:} $z = Wx$ with $W = \begin{bmatrix} 1 & 0 \\ 0 & 0 \end{bmatrix}$ and $x = (3, 4)$. The decoder is the identity. Compute $z$ and $\lVert x - z \rVert_2^2$. What was discarded?
+
+\textbf{Answer:}
+\[
+z = Wx = \begin{bmatrix} 1 \cdot 3 + 0 \cdot 4 \\ 0 \cdot 3 + 0 \cdot 4 \end{bmatrix} = \begin{bmatrix} 3 \\ 0 \end{bmatrix}
+\]
+The first row of $W$ keeps the first value and the second row multiplies everything by 0, so \textbf{the second coordinate (4) is discarded}.
+
+The decoder is the identity, so $\hat{x} = z = (3, 0)$. The error is:
+\[
+\lVert x - z \rVert_2^2 = (3 - 3)^2 + (4 - 0)^2 = 0 + 16 = 16
+\]
+All of the error comes from the value that was thrown away.
+
+\subsubsection*{Q3. Denoising: Training Target and Loss}
+
+\textbf{Question:} $\tilde{x} = x + 0.5$ with $x = 2$, and the decoder returns $\hat{x} = 2.2$. Which number is the training target, and what is $\frac{1}{2}(\hat{x} - x)^2$?
+
+\textbf{Answer:} This is a denoising autoencoder. The input is the noisy $\tilde{x} = 2 + 0.5 = 2.5$, but \textbf{the training target is the clean $x = 2$}, not $2.5$. The model learns to remove the noise.
+\[
+\text{Loss} = \tfrac{1}{2}(\hat{x} - x)^2 = \tfrac{1}{2}(2.2 - 2)^2 = \tfrac{1}{2}(0.2)^2 = \tfrac{1}{2}(0.04) = 0.02
+\]
+
+\subsubsection*{Q4. From Autoencoder to VAE}
+
+\textbf{Question:} Name the three changes that turn an autoencoder into a VAE. Then compute $z$ for $\mu = -1$, $\sigma = 2$, $\varepsilon = 0.5$, and $\partial z / \partial \mu$.
+
+\textbf{Answer:} The three changes:
+\begin{enumerate}
+  \item The encoder outputs $(\mu, \sigma)$, a bell curve, instead of a single $z$.
+  \item A KL term is added to the loss to pull that bell curve toward $\mathcal{N}(0, I)$.
+  \item $z$ is sampled with the reparameterization trick: $z = \mu + \sigma \odot \varepsilon$.
+\end{enumerate}
+
+Computation:
+\[
+z = \mu + \sigma \cdot \varepsilon = -1 + 2 \times 0.5 = -1 + 1 = 0
+\]
+\[
+\frac{\partial z}{\partial \mu} = 1
+\]
+$z$ changes one-for-one with $\mu$, because the $\sigma \varepsilon$ part does not depend on $\mu$.
